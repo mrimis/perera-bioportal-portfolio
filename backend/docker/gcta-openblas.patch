@@ -1,0 +1,453 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 84e2c84..9bb3204 100755
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -31,41 +31,15 @@ if(NOT CMAKE_BUILD_TYPE)
+     message("Setting to release build")
+ endif()
+ 
+-# Fetch 3rd parties
+-include(cmake/CPM.cmake)
+-set(FETCHCONTENT_QUIET OFF)
+-
+-CPMAddPackage("gh:madler/zlib@1.3.1")
+-CPMAddPackage("gh:eigen-mirror/eigen#3.4.0")
+-CPMAddPackage("gh:yixuan/spectra@1.1.0")
+-
+-CPMAddPackage(
+-    NAME zstd
+-    GITHUB_REPOSITORY facebook/zstd
+-    GIT_TAG v1.5.6
+-    SOURCE_SUBDIR "build/cmake"
+-    EXCLUDE_FROM_ALL YES
+-    OPTIONS
+-    "ZSTD_BUILD_PROGRAMS OFF"
+-    "ZSTD_BUILD_TESTS OFF"
+-    "ZSTD_BUILD_SHARED ON")
+-
+-CPMAddPackage(
+-    NAME Boost
+-    VERSION 1.86.0
+-    URL https://github.com/boostorg/boost/releases/download/boost-1.86.0/boost-1.86.0-cmake.tar.xz
+-    URL_HASH SHA256=2c5ec5edcdff47ff55e27ed9560b0a0b94b07bd07ed9928b476150e16b0efc57
+-    OPTIONS "BOOST_ENABLE_CMAKE ON"
+-    "BUILD_SHARED_LIBS OFF"
+-    "BOOST_INCLUDE_LIBRARIES algorithm\\\;math\\\;crc")
+-set(CMAKE_TLS_VERIFY OFF)
+-
+-CPMAddPackage(
+-    NAME sqlite
+-    URL https://www.sqlite.org/2024/sqlite-amalgamation-3460000.zip
+-    URL_HASH SHA256=712a7d09d2a22652fb06a49af516e051979a3984adb067da86760e60ed51a7f5)
+-add_library(sqlite3 STATIC ${sqlite_SOURCE_DIR}/sqlite3.c)
+-target_include_directories(sqlite3 PUBLIC ${sqlite_SOURCE_DIR})
++find_package(ZLIB REQUIRED)
++find_package(Eigen3 REQUIRED)
++find_package(Boost REQUIRED)
++find_package(SQLite3 REQUIRED)
++find_path(SPECTRA_INCLUDE_DIR Spectra/SymEigsSolver.h)
++find_library(ZSTD_LIBRARY zstd REQUIRED)
++find_path(ZSTD_INCLUDE_DIR zstd.h REQUIRED)
++add_library(Spectra INTERFACE)
++target_include_directories(Spectra INTERFACE ${SPECTRA_INCLUDE_DIR})
+ 
+ find_package(Threads REQUIRED)
+ 
+@@ -90,12 +64,10 @@ if(LINUX)
+     if(NOT OMP_LIBRARY)
+         set(OMP_LIBRARY "/usr/lib/libgomp.so")
+     endif()
+-    if(NOT MKL_DIR)
+-        set(MKL_DIR "/opt/intel/mkl/lib/intel64/cmake/mkl")
+-    endif()
+-    set(MKL_INTERFACE "lp64")
+-    set(MKL_THREADING "gnu_thread")
+-    find_package(MKL REQUIRED)
++    find_package(BLAS REQUIRED)
++    find_package(LAPACK REQUIRED)
++    find_library(LAPACKE_LIBRARY lapacke REQUIRED)
++    find_path(OPENBLAS_INCLUDE_DIR cblas.h PATH_SUFFIXES x86_64-linux-gnu/openblas-pthread openblas-pthread)
+ endif()
+ 
+ if(WIN32)
+@@ -130,16 +102,16 @@ foreach(lib_src ${SRCS})
+ 
+     target_include_directories(${lib_name} PUBLIC
+         ${COMMON_INCLUDES}
+-        ${MKL_INCLUDE}
++        ${OPENBLAS_INCLUDE_DIR}
+         # PLINK2.0 pgen library;
+         "${CMAKE_SOURCE_DIR}/third_party/plink-ng/2.0/include"
+         "${CMAKE_SOURCE_DIR}/third_party/plink-ng/2.0/simde")
+ 
+     target_link_libraries(${lib_name}
+-        Boost::algorithm Boost::math Boost::crc
++        Boost::boost
+         Eigen3::Eigen
+         Spectra
+-        sqlite3)
++        SQLite::SQLite3)
+ 
+     list(APPEND GCTA_LIBS ${lib_name})
+ endforeach(lib_src)
+@@ -147,7 +119,7 @@ endforeach(lib_src)
+ add_executable(gcta64 ${MAIN_SOURCE})
+ 
+ add_subdirectory(main)
+-target_include_directories(mainV1 PUBLIC ${COMMON_INCLUDES} ${MKL_INCLUDE})
++target_include_directories(mainV1 PUBLIC ${COMMON_INCLUDES} ${OPENBLAS_INCLUDE_DIR})
+ target_link_libraries(mainV1 Eigen3::Eigen)
+ 
+ set(GCTA_TARGETS gcta64 mainV1 ${GCTA_LIBS})
+@@ -157,9 +129,7 @@ function(targets_includes targets include_dir)
+     endforeach()
+ endfunction()
+ 
+-targets_includes(GCTA_TARGETS ${zstd_SOURCE_DIR}/lib)
+-targets_includes(GCTA_TARGETS ${zlib_SOURCE_DIR})
+-targets_includes(GCTA_TARGETS ${zlib_BINARY_DIR})
++targets_includes(GCTA_TARGETS ${ZSTD_INCLUDE_DIR})
+ 
+ if(NOT WIN32)
+     targets_includes(GCTA_TARGETS ${GSL_INCLUDE_DIRS})
+@@ -196,18 +166,16 @@ add_subdirectory(third_party)
+ 
+ target_include_directories(gcta64 PRIVATE
+     ${COMMON_INCLUDES}
+-    ${MKL_INCLUDE})
+-
+-target_include_directories(Pgenlib PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
++    ${OPENBLAS_INCLUDE_DIR})
+ 
+-target_link_libraries(gcta64 mainV1 ${GCTA_LIBS} Pgenlib sqlite3 libzstd Threads::Threads zlib)
++target_link_libraries(gcta64 mainV1 ${GCTA_LIBS} Pgenlib SQLite::SQLite3 ${ZSTD_LIBRARY} Threads::Threads ZLIB::ZLIB)
+ 
+ if (NOT WIN32)
+     target_link_libraries(gcta64 GSL::gsl GSL::gslcblas)
+ endif()
+ 
+ if (NOT APPLE)
+-    target_link_libraries(gcta64 MKL::MKL)
++    target_link_libraries(gcta64 OpenMP::OpenMP_CXX ${LAPACKE_LIBRARY} ${BLAS_LIBRARIES} ${LAPACK_LIBRARIES})
+ endif()
+ 
+ # Testing has some problems currently
+diff --git a/include/Matrix.hpp b/include/Matrix.hpp
+index b203774..7f59d1d 100644
+--- a/include/Matrix.hpp
++++ b/include/Matrix.hpp
+@@ -29,20 +29,12 @@ bool _LLT(MatrixType &A, double &logdet){
+     int info, cols = (int)A.cols();
+     char uplo = 'L';
+     LOGGER.ts("LLT");
+-#if GCTA_CPU_x86
+-    dpotrf(&uplo, &cols, vi, &cols, &info);
+-#else
+-    dpotrf_(&uplo, &cols, vi, &cols, &info);
+-#endif    
++    info = LAPACKE_dpotrf(LAPACK_COL_MAJOR, uplo, cols, vi, cols);
+     //LOGGER << "  LLT time: " << LOGGER.tp("LLT") << std::endl;
+     if(info == 0){
+         logdet = A.diagonal().array().square().log().sum();
+         //LOGGER.ts("LLT_INV");
+-#if GCTA_CPU_x86        
+-        dpotri(&uplo, &cols, vi, &cols, &info);
+-#else
+-        dpotri_(&uplo, &cols, vi, &cols, &info);
+-#endif
++        info = LAPACKE_dpotri(LAPACK_COL_MAJOR, uplo, cols, vi, cols);
+         //LOGGER << "  LLT inverse time: " << LOGGER.tp("LLT_INV") << std::endl;
+         if(info == 0){
+             A.template triangularView<Eigen::Upper>() = A.transpose();
+@@ -132,4 +124,3 @@ int sgn(T val) {
+ }
+ 
+ #endif //header
+-
+diff --git a/include/cpu.h b/include/cpu.h
+index 8c850c2..408b627 100644
+--- a/include/cpu.h
++++ b/include/cpu.h
+@@ -37,17 +37,10 @@
+   #define GCTA_CPU_ARM 0
+ #endif
+ 
+-#if GCTA_CPU_x86
+-  #ifndef EIGEN_USE_MKL_ALL
+-  #define EIGEN_USE_MKL_ALL
+-  #endif
+-  #include <mkl.h>
+-#else
+-  #ifndef EIGEN_USE_BLAS
+-  #define EIGEN_USE_BLAS
+-  #endif
+-  #include <cblas.h> 
+-  #include <clapack.h>
++#ifndef EIGEN_USE_BLAS
++#define EIGEN_USE_BLAS
+ #endif
++#include <cblas.h>
++#include <lapacke.h>
+ 
+ #endif  //END GCTA_CPU_H
+diff --git a/include/cpu_f77blas.h b/include/cpu_f77blas.h
+index a165169..9a0a7ff 100644
+--- a/include/cpu_f77blas.h
++++ b/include/cpu_f77blas.h
+@@ -37,13 +37,6 @@
+   #define GCTA_CPU_ARM 0
+ #endif
+ 
+-#if GCTA_CPU_x86
+-  #ifndef EIGEN_USE_MKL_ALL
+-  #define EIGEN_USE_MKL_ALL
+-  #endif
+-  #include <mkl.h>
+-#else
+-  #include <f77blas.h>
+-#endif
++#include <f77blas.h>
+ 
+-#endif  //END GCTA_F77BLAS_CPU_H
+\ No newline at end of file
++#endif  //END GCTA_F77BLAS_CPU_H
+diff --git a/main/mkl.cpp b/main/mkl.cpp
+index b1e3cb5..4337890 100644
+--- a/main/mkl.cpp
++++ b/main/mkl.cpp
+@@ -362,11 +362,7 @@ bool gcta::comput_inverse_logdet_LDLT_mkl(eigenMatrix &Vi, double &logdet)
+     // MKL's Cholesky decomposition
+     int info = 0, int_n = (int) n;
+     char uplo = 'L';
+-#if GCTA_CPU_x86
+-    dpotrf(&uplo, &int_n, Vi_mkl, &int_n, &info);
+-#else
+-    dpotrf_(&uplo, &int_n, Vi_mkl, &int_n, &info);
+-#endif
++    info = LAPACKE_dpotrf(LAPACK_ROW_MAJOR, uplo, int_n, Vi_mkl, int_n);
+     //LOGGER << "Finished decompose" << endl;
+     //spotrf( &uplo, &n, Vi_mkl, &n, &info );
+     if (info < 0){
+@@ -383,11 +379,7 @@ bool gcta::comput_inverse_logdet_LDLT_mkl(eigenMatrix &Vi, double &logdet)
+ 
+         //LOGGER << "start inverse" << endl;
+         // Calcualte V inverse
+-#if GCTA_CPU_x86
+-        dpotri(&uplo, &int_n, Vi_mkl, &int_n, &info);
+-#else
+-        dpotri_(&uplo, &int_n, Vi_mkl, &int_n, &info);
+-#endif
++        info = LAPACKE_dpotri(LAPACK_ROW_MAJOR, uplo, int_n, Vi_mkl, int_n);
+         //LOGGER << "Inverse finished" << endl;
+         //spotri( &uplo, &n, Vi_mkl, &n, &info );
+         if (info < 0){
+@@ -428,11 +420,7 @@ bool gcta::comput_inverse_logdet_LU_mkl(eigenMatrix &Vi, double &logdet)
+     int LWORK = N*N;
+     double *WORK = new double[n * n];
+     int INFO;
+-#if GCTA_CPU_x86
+-    dgetrf(&N, &N, Vi_mkl, &N, IPIV, &INFO);
+-#else
+-    dgetrf_(&N, &N, Vi_mkl, &N, IPIV, &INFO);
+-#endif
++    INFO = LAPACKE_dgetrf(LAPACK_ROW_MAJOR, N, N, Vi_mkl, N, IPIV);
+     if (INFO < 0) LOGGER.e(0, "LU decomposition failed. Invalid values found in the matrix.\n");
+     else if (INFO > 0) {
+         delete[] Vi_mkl;
+@@ -447,11 +435,7 @@ bool gcta::comput_inverse_logdet_LU_mkl(eigenMatrix &Vi, double &logdet)
+         }
+ 
+         // Calcualte V inverse
+-#if GCTA_CPU_x86
+-        dgetri(&N, Vi_mkl, &N, IPIV, WORK, &LWORK, &INFO);
+-#else
+-        dgetri_(&N, Vi_mkl, &N, IPIV, WORK, &LWORK, &INFO);
+-#endif
++        INFO = LAPACKE_dgetri(LAPACK_ROW_MAJOR, N, Vi_mkl, N, IPIV);
+         if (INFO < 0){
+             LOGGER.e(0, "invalid values found in the variance-covariance (V) matrix.\n");
+         }else if (INFO > 0){
+@@ -487,21 +471,13 @@ bool gcta::comput_inverse_logdet_LU_mkl_array(int n, float *Vi, double &logdet)
+ 
+     int N = (int) n;
+     int *IPIV = new int[n + 1];
+-    int LWORK = N*N;
+-    double *WORK = new double[n * n];
+     int INFO;
+-#if GCTA_CPU_x86
+-    dgetrf(&N, &N, Vi_mkl, &N, IPIV, &INFO);
+-#else
+-    dgetrf_(&N, &N, Vi_mkl, &N, IPIV, &INFO);    
+-#endif
++    INFO = LAPACKE_dgetrf(LAPACK_ROW_MAJOR, N, N, Vi_mkl, N, IPIV);
+     if (INFO < 0) LOGGER.e(0, "LU decomposition failed. Invalid values found in the matrix.\n");
+     else if (INFO > 0) {
+         // free memory
+         delete[] Vi_mkl;
+         delete[] IPIV;
+-        delete[] WORK;
+-
+         return (false); //Vi.diagonal()=Vi.diagonal().array()+Vi.diagonal().mean()*1e-3;
+     }else {
+         logdet = 0.0;
+@@ -511,17 +487,12 @@ bool gcta::comput_inverse_logdet_LU_mkl_array(int n, float *Vi, double &logdet)
+         }
+ 
+         // Calcualte V inverse
+-#if GCTA_CPU_x86
+-        dgetri(&N, Vi_mkl, &N, IPIV, WORK, &LWORK, &INFO);
+-#else
+-        dgetri_(&N, Vi_mkl, &N, IPIV, WORK, &LWORK, &INFO);
+-#endif
++        INFO = LAPACKE_dgetri(LAPACK_ROW_MAJOR, N, Vi_mkl, N, IPIV);
+         if (INFO < 0) LOGGER.e(0, "invalid values found in the variance-covariance (V) matrix.\n");
+         else if (INFO > 0) {
+             // free memory
+             delete[] Vi_mkl;
+             delete[] IPIV;
+-            delete[] WORK;
+             return (false); // Vi.diagonal()=Vi.diagonal().array()+Vi.diagonal().mean()*1e-3;
+         }else {
+             #pragma omp parallel for
+@@ -534,8 +505,6 @@ bool gcta::comput_inverse_logdet_LU_mkl_array(int n, float *Vi, double &logdet)
+     // free memory
+     delete[] Vi_mkl;
+     delete[] IPIV;
+-    delete[] WORK;
+-
+     return true;
+ }
+ 
+@@ -796,5 +765,3 @@ void gcta::calcu_ld_blk_split_mkl(int size, int size_limit, float *X_sub, vector
+         }
+     }
+ }
+-
+-
+diff --git a/src/FastFAM.cpp b/src/FastFAM.cpp
+index e54ac86..75d7438 100644
+--- a/src/FastFAM.cpp
++++ b/src/FastFAM.cpp
+@@ -22,10 +22,6 @@
+ #include <algorithm>
+ #include <Eigen/SparseCholesky>
+ 
+-#if GCTA_CPU_x86
+-#include <Eigen/PardisoSupport>
+-#endif
+-
+ #include <Eigen/IterativeLinearSolvers>
+ #include <Eigen/Sparse>
+ #include <sstream>
+@@ -1347,13 +1343,8 @@ void FastFAM::conditionCovarBinReg(Eigen::Ref<VectorXd> y){
+     const double b1 = 0;
+     const double b2 = 1.0;
+     const int incr = 1;
+-#if GCTA_CPU_x86
+-    dgemv(&nT, &num_covar, &numi_indi, &a1, H.data(), &num_covar, y.data(), &incr, &b1, Hy, &incr);
+-    dgemv(&nT, &numi_indi, &num_covar, &a2, covar.data(), &numi_indi, Hy, &incr, &b2, y.data(), &incr);
+-#else 
+     dgemv_(&nT, &num_covar, &numi_indi, &a1, H.data(), &num_covar, y.data(), &incr, &b1, Hy, &incr);
+     dgemv_(&nT, &numi_indi, &num_covar, &a2, covar.data(), &numi_indi, Hy, &incr, &b2, y.data(), &incr);
+-#endif
+     delete[] Hy;
+ }
+ 
+diff --git a/src/GRM.cpp b/src/GRM.cpp
+index 4dc8b61..e74ed96 100644
+--- a/src/GRM.cpp
++++ b/src/GRM.cpp
+@@ -972,24 +972,12 @@ void GRM::calculate_GRM_blas(uintptr_t *buf, const vector<uint32_t> &markerIndex
+     static char uplo='L';
+    // A * At 
+     if(part_keep_indices.first == 0){
+-#if GCTA_CPU_x86
+-        dsyrk(&uplo, &notrans, &n, &curNumValidMarkers, &alpha, stdGeno, &n_sample, &beta, grm, &m);
+-#else
+         dsyrk_(&uplo, &notrans, &n, &curNumValidMarkers, &alpha, stdGeno, &n_sample, &beta, grm, &m);
+-#endif
+     }else{
+         //dgemm(&notrans, &trans, &m, &n, &num_marker, &alpha, stdGeno + part_keep_indices.first, &n_sample, stdGeno, &n_sample, &beta, grm, &m);
+-#if GCTA_CPU_x86
+-        dgemm(&notrans, &trans, &m, &s_n, &curNumValidMarkers, &alpha, stdGeno + part_keep_indices.first, &n_sample, stdGeno, &n_sample, &beta, grm, &m);
+-#else
+         dgemm_(&notrans, &trans, &m, &s_n, &curNumValidMarkers, &alpha, stdGeno + part_keep_indices.first, &n_sample, stdGeno, &n_sample, &beta, grm, &m);
+-#endif
+         double * grm_start = grm + ((uint64_t)s_n) * m;
+-#if GCTA_CPU_x86
+-        dsyrk(&uplo, &notrans, &m, &curNumValidMarkers, &alpha, stdGeno + part_keep_indices.first, &n_sample, &beta, grm_start, &m); 
+-#else
+         dsyrk_(&uplo, &notrans, &m, &curNumValidMarkers, &alpha, stdGeno + part_keep_indices.first, &n_sample, &beta, grm_start, &m); 
+-#endif
+     }
+ 
+     //memset(this->cmask_buf, 0, num_byte_cmask);
+diff --git a/src/LD.cpp b/src/LD.cpp
+index 4d0b4f8..fdec4c1 100644
+--- a/src/LD.cpp
++++ b/src/LD.cpp
+@@ -62,11 +62,7 @@ void LD::calcLD(){
+     double alpha = 1.0 / (nr - 1);
+     double *ptr1 = geno_buffer[cacl_index_buffer].get();
+     double *res1 = new double[nc1 * nc1];
+-#if GCTA_CPU_x86
+-    dsyrk(&uplo, &trans, &nc1, &nr, &alpha, ptr1, &nr, &zero, res1, &nc1);
+-#else
+     dsyrk_(&uplo, &trans, &nc1, &nr, &alpha, ptr1, &nr, &zero, res1, &nc1);
+-#endif
+ 
+     double *res2 = nullptr;
+     // is previous buffer active?
+@@ -76,11 +72,7 @@ void LD::calcLD(){
+         nc2 = cur_buffer_offset[!cacl_index_buffer] / nr;
+         double *ptr2 = geno_buffer[!cacl_index_buffer].get();
+         res2 = new double[nc2 * nc1];
+-#if GCTA_CPU_x86
+-        dgemm(&trans, &notrans, &nc2, &nc1, &nr, &alpha, ptr2, &nr, ptr1, &nr, &zero, res2, &nc2);
+-#else
+         dgemm_(&trans, &notrans, &nc2, &nc1, &nr, &alpha, ptr2, &nr, ptr1, &nr, &zero, res2, &nc2);
+-#endif
+     }
+     
+     for(int i = 0; i < nc1; i++){
+@@ -222,4 +214,3 @@ void LD::processMain(){
+         }
+     }
+ }
+-
+diff --git a/src/StatLib.cpp b/src/StatLib.cpp
+index ba8ba08..b0bf238 100644
+--- a/src/StatLib.cpp
++++ b/src/StatLib.cpp
+@@ -94,15 +94,9 @@ namespace StatLib{
+         }
+ 
+         double* tau = new double[n];
+-        double* work = new double[n];
+         int info = 0;
+         int lda = n;
+-        int lwork = n;
+-#if GCTA_CPU_x86
+-        dgeqrf(&n, &n, X, &lda, tau, work, &lwork, &info);
+-#else
+-        dgeqrf_(&n, &n, X, &lda, tau, work, &lwork, &info);
+-#endif
++        info = LAPACKE_dgeqrf(LAPACK_ROW_MAJOR, n, n, X, lda, tau);
+         if(info != 0){
+             return false;
+         }
+@@ -122,13 +116,7 @@ namespace StatLib{
+ 
+         char side = 'L';
+         char t = 'N';
+-#if GCTA_CPU_x86
+-        dormqr(&side, &t, &n, &n, &n, X, &lda, tau, c, 
+-                &lda, work, &lwork, &info);
+-#else
+-        dormqr_(&side, &t, &n, &n, &n, X, &lda, tau, c, 
+-                &lda, work, &lwork, &info);
+-#endif
++        info = LAPACKE_dormqr(LAPACK_ROW_MAJOR, side, t, n, n, n, X, lda, tau, c, lda);
+         if(info != 0){
+             return false;
+         }

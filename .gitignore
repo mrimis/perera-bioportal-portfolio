@@ -1,0 +1,64 @@
+.DS_Store
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Databases and generated runtime state
+db.sqlite3
+*.sqlite3
+*.db
+data/
+uploads/
+media/
+staticfiles/
+validation_artifacts/
+.tmp/
+logs/
+
+# Third-party binaries and large local artifacts
+tool-bin/
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.bz2
+*.xz
+*.jar
+
+# Genomics and sequencing data
+*.bed
+*.bim
+*.fam
+*.ped
+*.map
+*.pgen
+*.pvar
+*.psam
+*.vcf
+*.bcf
+*.sam
+*.bam
+*.cram
+*.fastq
+*.fq
+*.fasta
+*.fa
+
+# Frontend
+frontend/node_modules/
+frontend/build/
+frontend/dist/
+frontend/.vite/

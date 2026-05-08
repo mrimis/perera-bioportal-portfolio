@@ -1,0 +1,54 @@
+.git
+.DS_Store
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python and test caches
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Runtime data and generated artifacts
+data
+uploads
+media
+staticfiles
+validation_artifacts
+.tmp
+logs
+*.sqlite3
+*.db
+
+# Third-party tools and large genomics files
+tool-bin
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.jar
+*.bed
+*.bim
+*.fam
+*.pgen
+*.pvar
+*.psam
+*.vcf
+*.bcf
+*.sam
+*.bam
+*.fastq
+*.fq
+
+# Frontend build output
+frontend/node_modules
+frontend/build
+frontend/dist
+frontend/.vite
